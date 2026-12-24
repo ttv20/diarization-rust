@@ -32,18 +32,17 @@ def bytes_(q, scale, zero):
 
 def weight(t, name): bytes_(t[name + '_quantized'], t[name + '_scale'], t[name + '_zero_point'])
 
-# ---- Segmentation: SincNet's filters are made by the graph out of 80 numbers. ORT folds them here.
-import onnxruntime as ort
-made = '/sincnet/conv1d.0/Concat_2_output_0'
-seg2 = onnx.ModelProto(); seg2.CopyFrom(seg)
-seg2.graph.output.append(onnx.helper.make_tensor_value_info(made, onnx.TensorProto.FLOAT, None))
-o = ort.SessionOptions(); o.intra_op_num_threads = 1
-f = ort.InferenceSession(seg2.SerializeToString(), o).run([made], {'x': np.zeros((1, 1, 160000), np.float32)})[0].reshape(80, 251)
-even, odd = f[:40], f[40:]
-assert np.abs(even - even[:, ::-1]).max() < 1e-7 and np.abs(odd + odd[:, ::-1]).max() < 1e-7
+# ---- Segmentation: SincNet's filters come from 80 numbers. The graph of the INT8 file makes them from times that
+# were rounded to 8 bits, which harms them, so they are made here.
 t = tensors(seg)
+low = 50 + np.abs(t['sincnet.conv1d.0.filterbank.low_hz_'].astype(float))
+high = np.clip(low + 50 + np.abs(t['sincnet.conv1d.0.filterbank.band_hz_']), 50, 8000)
+time = 2 * np.pi * np.arange(-125, 0) / 16000
+shape = t['sincnet.conv1d.0.filterbank.window_'] / time / (high - low)
+even = np.hstack([(np.sin(high * time) - np.sin(low * time)) * shape, np.ones((40, 1))])
+odd = (np.cos(low * time) - np.cos(high * time)) * shape
 floats(t['sincnet.wav_norm1d.weight']); floats(t['sincnet.wav_norm1d.bias'])
-floats(even[:, :126]); floats(odd[:, :125])
+floats(even); floats(odd)
 for i in range(3):
     floats(t[f'sincnet.norm1d.{i}.weight']); floats(t[f'sincnet.norm1d.{i}.bias'])
     if i < 2:
